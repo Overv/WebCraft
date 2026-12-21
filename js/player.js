@@ -26,7 +26,9 @@ Player.prototype.setWorld = function( world )
 {
 	this.world = world;
 	this.world.localPlayer = this;
-	this.pos = world.spawnPoint;
+	// Copy the spawn point. Sharing the object meant the collision code,
+	// which edits pos in place, also moved the world's spawn point.
+	this.pos = new Vector( world.spawnPoint.x, world.spawnPoint.y, world.spawnPoint.z );
 	this.velocity = new Vector( 0, 0, 0 );
 	this.angles = [ 0, Math.PI, 0 ];
 	this.falling = false;
@@ -53,11 +55,31 @@ Player.prototype.setInputCanvas = function( id )
 	var canvas = this.canvas = document.getElementById( id );
 
 	var t = this;
-	document.onkeydown = function( e ) { if ( e.target.tagName != "INPUT" ) { t.onKeyEvent( e.keyCode, true ); return false; } }
-	document.onkeyup = function( e ) { if ( e.target.tagName != "INPUT" ) { t.onKeyEvent( e.keyCode, false ); return false; } }
-	canvas.onmousedown = function( e ) { t.onMouseEvent( e.clientX, e.clientY, MOUSE.DOWN, e.which == 3 ); return false; }
-	canvas.onmouseup = function( e ) { t.onMouseEvent( e.clientX, e.clientY, MOUSE.UP, e.which == 3 ); return false; }
-	canvas.onmousemove = function( e ) { t.onMouseEvent( e.clientX, e.clientY, MOUSE.MOVE, e.which == 3 ); return false; }
+
+	// Only the game's own keys have their default action blocked. Blocking
+	// every key used to kill browser shortcuts such as F5.
+	var gameKeys = { 87: true, 65: true, 83: true, 68: true, 32: true, 84: true }; // W A S D space T
+
+	document.onkeydown = function( e ) {
+		if ( e.target.tagName == "INPUT" ) return true;
+		t.onKeyEvent( e.keyCode, true );
+		return !gameKeys[e.keyCode];
+	}
+
+	// Key releases are always recorded, even while typing in the chat box.
+	// They used to be ignored there, so a key held while opening chat
+	// stayed "down" and the player kept walking.
+	document.onkeyup = function( e ) {
+		t.onKeyEvent( e.keyCode, false );
+		return e.target.tagName == "INPUT" || !gameKeys[e.keyCode];
+	}
+
+	// Release every key when the window loses focus (alt-tab etc.)
+	window.addEventListener( "blur", function() { t.keys = {}; } );
+
+	canvas.onmousedown = function( e ) { t.onMouseEvent( e.clientX, e.clientY, MOUSE.DOWN, e.button == 2 ); return false; }
+	canvas.onmouseup = function( e ) { t.onMouseEvent( e.clientX, e.clientY, MOUSE.UP, e.button == 2 ); return false; }
+	canvas.onmousemove = function( e ) { t.onMouseEvent( e.clientX, e.clientY, MOUSE.MOVE, e.button == 2 ); return false; }
 }
 
 // setMaterialSelector( id )
@@ -118,7 +140,11 @@ Player.prototype.onKeyEvent = function( keyCode, down )
 	this.keys[key] = down;
 	this.keys[keyCode] = down;
 	
-	if ( !down && key == "t" && this.eventHandlers["openChat"] ) this.eventHandlers.openChat();
+	if ( !down && key == "t" && this.eventHandlers["openChat"] ) {
+		// Clear held keys so movement stops while the chat box has focus
+		this.keys = {};
+		this.eventHandlers.openChat();
+	}
 }
 
 // onMouseEvent( x, y, type, rmb )
@@ -133,7 +159,9 @@ Player.prototype.onMouseEvent = function( x, y, type, rmb )
 		this.yawStart = this.targetYaw = this.angles[1];
 		this.pitchStart = this.targetPitch = this.angles[0];
 	} else if ( type == MOUSE.UP ) {
-		if ( Math.abs( this.dragStart.x - x ) + Math.abs( this.dragStart.y - y ) < 4 )	
+		// A press that started outside the canvas has no dragStart; reading
+		// it used to throw a TypeError.
+		if ( this.mouseDown && this.dragStart && Math.abs( this.dragStart.x - x ) + Math.abs( this.dragStart.y - y ) < 4 )
 			this.doBlockAction( x, y, !rmb );
 
 		this.dragging = false;
@@ -157,15 +185,35 @@ Player.prototype.doBlockAction = function( x, y, destroy )
 	var bPos = new Vector( Math.floor( this.pos.x ), Math.floor( this.pos.y ), Math.floor( this.pos.z ) );
 	var block = this.canvas.renderer.pickAt( new Vector( bPos.x - 4, bPos.y - 4, bPos.z - 4 ), new Vector( bPos.x + 4, bPos.y + 4, bPos.z + 4 ), x, y );
 	
-	if ( block != false )
+	if ( block != false && block.n )
 	{
 		var obj = this.client ? this.client : this.world;
 		
-		if ( destroy )
+		if ( destroy ) {
 			obj.setBlock( block.x, block.y, block.z, BLOCK.AIR );
-		else
-			obj.setBlock( block.x + block.n.x, block.y + block.n.y, block.z + block.n.z, this.buildMaterial );
+		} else {
+			var nx = block.x + block.n.x, ny = block.y + block.n.y, nz = block.z + block.n.z;
+			
+			// Don't place outside the world or inside the player's own body
+			if ( !this.world.inBounds( nx, ny, nz ) ) return;
+			if ( this.overlapsBlock( nx, ny, nz ) ) return;
+			
+			obj.setBlock( nx, ny, nz, this.buildMaterial );
+		}
 	}
+}
+
+// overlapsBlock( x, y, z )
+//
+// Returns true if the block at x, y, z would overlap the player's body
+// (0.25 wide, 1.8 tall). Placing a block there trapped the player.
+
+Player.prototype.overlapsBlock = function( x, y, z )
+{
+	var p = this.pos, half = 0.125;
+	return p.x + half > x && p.x - half < x + 1 &&
+	       p.y + half > y && p.y - half < y + 1 &&
+	       p.z + 1.8 > z && p.z < z + 1;
 }
 
 // getEyePos()
@@ -191,6 +239,10 @@ Player.prototype.update = function()
 	if ( this.lastUpdate != null )
 	{
 		var delta = ( new Date().getTime() - this.lastUpdate ) / 1000;
+		
+		// Clamp the time step. Background tabs throttle timers to ~1 s, and a
+		// step that large let the player fall straight through the floor.
+		if ( delta > 0.05 ) delta = 0.05;
 
 		// View
 		if ( this.dragging )
@@ -201,9 +253,11 @@ Player.prototype.update = function()
 			if ( this.angles[0] > Math.PI/2 ) this.angles[0] = Math.PI/2;
 		}
 
-		// Gravity
+		// Gravity, scaled by the time step. It was -0.5 per frame, so the
+		// player fell faster on faster machines. -30 / s^2 matches the old
+		// feel at 60 fps.
 		if ( this.falling )
-			velocity.z += -0.5;
+			velocity.z += -30 * delta;
 
 		// Jumping
 		if ( this.keys[" "] && !this.falling )
@@ -235,12 +289,20 @@ Player.prototype.update = function()
 				velocity.x = walkVelocity.x * 4;
 				velocity.y = walkVelocity.y * 4;
 		} else {
-			velocity.x /= this.falling ? 1.01 : 1.5;
-			velocity.y /= this.falling ? 1.01 : 1.5;
+			// Friction, also scaled to the time step (was per frame)
+			var friction = Math.pow( this.falling ? 1.01 : 1.5, delta * 60 );
+			velocity.x /= friction;
+			velocity.y /= friction;
 		}
 
 		// Resolve collision
 		this.pos = this.resolveCollision( pos, bPos, velocity.mul( delta ) );
+		
+		// Fell off the edge of the world: respawn instead of falling forever
+		if ( this.pos.z < -10 ) {
+			this.pos = new Vector( world.spawnPoint.x, world.spawnPoint.y, world.spawnPoint.z );
+			this.velocity = new Vector( 0, 0, 0 );
+		}
 	}
 
 	this.lastUpdate = new Date().getTime();

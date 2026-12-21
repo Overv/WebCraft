@@ -4,7 +4,7 @@
 		<title>WebCraft</title>
 
 		<!-- Character encoding -->
-		<meta http-equiv="content-type" content="text/html; charset=ISO-8859-1">
+		<meta http-equiv="content-type" content="text/html; charset=utf-8">
 
 		<!-- Stylesheet -->
 		<link href="style/main.css" rel="stylesheet" type="text/css">
@@ -23,7 +23,7 @@
 
 	<body oncontextmenu="return false">
 		<!-- Render surface -->
-		<canvas id="renderSurface" style="visiblity: hidden"></canvas>
+		<canvas id="renderSurface" style="visibility: hidden"></canvas>
 
 		<!-- Material selection -->
 		<table id="materialSelector" style="display:none">
@@ -62,7 +62,8 @@
 			page.joinInfoText = document.getElementById( "joininfo_text" );
 
 			// Game elements
-			var client, render, world, player
+			var client, render, world, player;
+			var gameStarted = false;
 
 			// Focus on username field
 			page.nicknameInput.focus();
@@ -77,6 +78,8 @@
 
 				nicknameInput.blur();
 
+				// Only join once (pressing Enter twice used to connect twice)
+				if ( client ) return;
 				joinGame( nickname );
 			}
 
@@ -111,13 +114,16 @@
 				// Update connection status
 				client.on( "connect", function()
 				{
-                    console.log('hai');
 					page.joinInfoText.innerHTML = "Receiving world...";
 				} );
 
 				// Initialise world
 				client.on( "world", function( w )
 				{
+					// Ignore a second world (e.g. after an unexpected reconnect);
+					// it used to create a second renderer and game loop.
+					if ( gameStarted ) return;
+
 					page.joinInfoText.innerHTML = "Building chunks...";
 
 					// Set up world
@@ -137,6 +143,9 @@
 				// Spawn local player
 				client.on( "spawn", function()
 				{
+					if ( gameStarted ) return;
+					gameStarted = true;
+
 					// Set up local player
 					player = new Player();
 					player.setWorld( world );
@@ -158,9 +167,11 @@
 					page.chatbox.style.visibility = null;
 					page.chatboxEntry.style.visibility = null;
 
-					// Render loop
+					// Render loop. requestAnimationFrame replaces setInterval(fn, 1)
+					// plus a busy-wait, which kept a CPU core at 100% and blocked
+					// network and input handling between frames.
 					var lastUpdate = +new Date() / 1000.0;
-					setInterval( function()
+					function frame()
 					{
 						var time = +new Date() / 1000.0;
 
@@ -180,19 +191,32 @@
 						render.setCamera( player.getEyePos().toArray(), player.angles );
 						render.draw();
 
-						while ( new Date().getTime() / 1000 - time < 0.016 );
-					}, 1 );
+						requestAnimationFrame( frame );
+					}
+					requestAnimationFrame( frame );
 				} );
 
-				// Display chat messages
+				// Display chat messages. Each line is added as its own element
+				// (innerHTML += re-parsed the whole chat every message) and only
+				// the last 100 lines are kept. Text arrives HTML-escaped by the
+				// server, so setting innerHTML on a single line is safe.
+				function addChatLine( html )
+				{
+					var line = document.createElement( "div" );
+					line.innerHTML = html;
+					page.chatboxText.appendChild( line );
+					while ( page.chatboxText.childNodes.length > 100 )
+						page.chatboxText.removeChild( page.chatboxText.firstChild );
+				}
+
 				client.on( "chat", function( username, message )
 				{
-					page.chatboxText.innerHTML += "&lt;<span style=\"color: #0a0\">" + username + "</span>&gt " + message + "<br />";
+					addChatLine( "&lt;<span style=\"color: #0a0\">" + username + "</span>&gt; " + message );
 				} );
 
 				client.on( "message", function( message )
 				{
-					page.chatboxText.innerHTML += "<span style=\"color: #ff8\">" + message + "</span><br />";
+					addChatLine( "<span style=\"color: #ff8\">" + message + "</span>" );
 				} );
 
 				// Handle kicking

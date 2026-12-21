@@ -4,7 +4,7 @@
 		<title>WebCraft</title>
 		
 		<!-- Character encoding -->
-		<meta http-equiv="content-type" content="text/html; charset=ISO-8859-1">
+		<meta http-equiv="content-type" content="text/html; charset=utf-8">
 		
 		<!-- Stylesheet -->
 		<link href="style/main.css" rel="stylesheet" type="text/css">
@@ -49,8 +49,9 @@
 			player.setInputCanvas( "renderSurface" );
 			player.setMaterialSelector( "materialSelector" );
 			
-			// Render loop			
-			setInterval( function()
+			// Render loop (requestAnimationFrame instead of a 1 ms interval
+			// plus a busy-wait that kept a CPU core at 100%)
+			function frame()
 			{
 				var time = new Date().getTime() / 1000.0;
 				
@@ -67,8 +68,9 @@
 				render.setCamera( player.getEyePos().toArray(), player.angles );
 				render.draw();
 				
-				while ( new Date().getTime() / 1000 - time < 0.016 );
-			}, 1 );
+				requestAnimationFrame( frame );
+			}
+			requestAnimationFrame( frame );
 		</script>
 	</body>
 </html>

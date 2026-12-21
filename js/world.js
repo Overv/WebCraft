@@ -59,16 +59,33 @@ World.prototype.createFlatWorld = function( height )
 
 World.prototype.createFromString = function( str )
 {
+	// Reject data of the wrong size or with unknown block ids instead of
+	// filling the world with null blocks that crash later.
+	if ( typeof( str ) != "string" || str.length != this.sx * this.sy * this.sz )
+		throw new Error( "World data has the wrong size." );
+
 	var i = 0;
 	
 	for ( var x = 0; x < this.sx; x++ ) {
 		for ( var y = 0; y < this.sy; y++ ) {
 			for ( var z = 0; z < this.sz; z++ ) {
-				this.blocks[x][y][z] = BLOCK.fromId( str.charCodeAt( i ) - 97 );
+				var block = BLOCK.fromId( str.charCodeAt( i ) - 97 );
+				if ( block == null ) throw new Error( "Unknown block id at index " + i + "." );
+				this.blocks[x][y][z] = block;
 				i = i + 1;
 			}
 		}
 	}
+}
+
+// inBounds( x, y, z )
+//
+// Returns true if the coordinates are whole numbers inside the world.
+
+World.prototype.inBounds = function( x, y, z )
+{
+	return Math.floor( x ) === x && Math.floor( y ) === y && Math.floor( z ) === z &&
+		x >= 0 && y >= 0 && z >= 0 && x < this.sx && y < this.sy && z < this.sz;
 }
 
 // getBlock( x, y, z )
@@ -85,8 +102,14 @@ World.prototype.getBlock = function( x, y, z )
 
 // setBlock( x, y, z )
 
+//
+// Out-of-range or non-integer coordinates are ignored. There used to be no
+// check here (unlike getBlock), so placing a block at the world edge threw
+// or wrote past the end of the array.
+
 World.prototype.setBlock = function( x, y, z, type )
 {
+	if ( !this.inBounds( x, y, z ) ) return false;
 	this.blocks[x][y][z] = type;
 	if ( this.renderer != null ) this.renderer.onBlockChanged( x, y, z );
 }
@@ -116,18 +139,26 @@ if ( typeof( exports ) != "undefined" )
 	// The world must have already been allocated with the
 	// appropriate dimensions.
 	
+	// Returns true if loaded, false if no save file exists.
+	// Throws if a save file exists but can't be read. It used to return
+	// false for any error, and server.js then created a fresh world and
+	// saved it over the damaged file, wiping the player's world.
+	
 	World.prototype.loadFromFile = function( filename )
 	{
 		var fs = require( "fs" );
-		try {
-			fs.lstatSync( filename );
-			var data = fs.readFileSync( filename, "utf8" ).split( "," );
-			this.createFromString( data[3] );
-			this.spawnPoint = new Vector( parseInt( data[0] ), parseInt( data[1] ), parseInt( data[2] ) );
-			return true;
-		} catch ( e ) {
-			return false;
-		}
+		if ( !fs.existsSync( filename ) ) return false;
+		
+		var data = fs.readFileSync( filename, "utf8" ).split( "," );
+		if ( data.length != 4 ) throw new Error( "Save file " + filename + " is damaged." );
+		
+		this.createFromString( data[3] );
+		
+		// parseFloat keeps the .5 of a centred spawn point; parseInt dropped it
+		this.spawnPoint = new Vector( parseFloat( data[0] ), parseFloat( data[1] ), parseFloat( data[2] ) );
+		if ( !isFinite( this.spawnPoint.x ) || !isFinite( this.spawnPoint.y ) || !isFinite( this.spawnPoint.z ) )
+			throw new Error( "Save file " + filename + " has an invalid spawn point." );
+		return true;
 	}
 	
 	// saveToFile( filename )
@@ -137,8 +168,14 @@ if ( typeof( exports ) != "undefined" )
 	
 	World.prototype.saveToFile = function( filename )
 	{
+		// Write to a temporary file, then rename it over the old save.
+		// The rename is atomic, so a crash mid-save leaves the old save intact
+		// instead of a half-written file.
+		var fs = require( "fs" );
 		var data = this.spawnPoint.x + "," + this.spawnPoint.y + "," + this.spawnPoint.z + "," + this.toNetworkString();
-		require( "fs" ).writeFileSync( filename, data );	
+		var tmp = filename + ".tmp";
+		fs.writeFileSync( tmp, data );
+		fs.renameSync( tmp, filename );
 	}
 	
 	exports.World = World;
