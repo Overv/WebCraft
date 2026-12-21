@@ -45,13 +45,20 @@ function Renderer( id )
 	canvas.height = canvas.clientHeight;
 	
 	// Initialise WebGL
-	var gl;
-	try
-	{
-		gl = this.gl = canvas.getContext( "experimental-webgl" );
+	// getContext returns null (it doesn't throw) when WebGL is unavailable,
+	// so the old try/catch never showed its message. Try the standard
+	// "webgl" name first, then the old prefixed one.
+	var gl = null;
+	try {
+		gl = canvas.getContext( "webgl" ) || canvas.getContext( "experimental-webgl" );
 	} catch ( e ) {
-		throw "Your browser doesn't support WebGL!";
+		gl = null;
 	}
+	if ( !gl ) {
+		alert( "Your browser doesn't support WebGL!" );
+		throw new Error( "Your browser doesn't support WebGL!" );
+	}
+	this.gl = gl;
 	
 	gl.viewportWidth = canvas.width;
 	gl.viewportHeight = canvas.height;
@@ -150,14 +157,19 @@ Renderer.prototype.draw = function()
 		}
 	}
 	
-	// Draw players
+	// Draw players (uses this.world; it used to read the page's global
+	// "world" variable by accident)
 	var players = this.world.players;
+	var now = Date.now();
+	var aniangle = 0;
 	
 	gl.enable( gl.BLEND );
 	
-	for ( var p in world.players )
+	for ( var p in players )
 	{
-		var player = world.players[p];
+		var player = players[p];
+		player.moving = player.lastMove != null && now - player.lastMove < 100;
+		if ( player.aniframe == null ) player.aniframe = 0;
 
 		if(player.moving || Math.abs(player.aniframe) > 0.1){
 			player.aniframe += 0.15;
@@ -248,12 +260,16 @@ Renderer.prototype.buildPlayerName = function( nickname )
 	var canvas = this.textCanvas;
 	var ctx = this.textContext;
 	
-	nickname = nickname.replace( /&lt;/g, "<" ).replace( /&gt;/g, ">" ).replace( /&quot;/, "\"" );
+	// Undo the server's HTML escaping for canvas text (all occurrences,
+	// with &amp; last so "&amp;lt;" doesn't turn into "<")
+	nickname = nickname.replace( /&lt;/g, "<" ).replace( /&gt;/g, ">" ).replace( /&quot;/g, "\"" ).replace( /&#39;/g, "'" ).replace( /&amp;/g, "&" );
 	
-	var w = ctx.measureText( nickname ).width + 16;
+	// Clamp to the 256 px canvas so long names don't sample past the edge
+	var w = Math.min( 256, ctx.measureText( nickname ).width + 16 );
 	var h = 45;
 	
-	// Draw text box
+	// Clear what the previous name tag left on the shared canvas, then draw
+	ctx.clearRect( 0, 0, canvas.width, canvas.height );
 	ctx.fillStyle = "#000";
 	ctx.fillRect( 0, 0, w, 45 );
 	
@@ -306,22 +322,27 @@ Renderer.prototype.pickAt = function( min, max, mx, my )
 	var gl = this.gl;
 	var world = this.world;
 	
-	// Create framebuffer for picking render
-	var fbo = gl.createFramebuffer();
-	gl.bindFramebuffer( gl.FRAMEBUFFER, fbo );
-	
-	var bt = gl.createTexture();
-	gl.bindTexture( gl.TEXTURE_2D, bt );
-	gl.texParameteri( gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST );
-	gl.texParameteri( gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST );
-	gl.texImage2D( gl.TEXTURE_2D, 0, gl.RGBA, 512, 512, 0, gl.RGBA, gl.UNSIGNED_BYTE, null );
-	
-	var renderbuffer = gl.createRenderbuffer();
-	gl.bindRenderbuffer( gl.RENDERBUFFER, renderbuffer );
-	gl.renderbufferStorage( gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, 512, 512 );
-	
-	gl.framebufferTexture2D( gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, bt, 0 );
-	gl.framebufferRenderbuffer( gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, renderbuffer );
+	// Framebuffer for the picking render, created once and reused. It used
+	// to be created and destroyed on every click.
+	if ( !this.pickFbo )
+	{
+		var fbo = this.pickFbo = gl.createFramebuffer();
+		gl.bindFramebuffer( gl.FRAMEBUFFER, fbo );
+		
+		var bt = gl.createTexture();
+		gl.bindTexture( gl.TEXTURE_2D, bt );
+		gl.texParameteri( gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST );
+		gl.texParameteri( gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST );
+		gl.texImage2D( gl.TEXTURE_2D, 0, gl.RGBA, 512, 512, 0, gl.RGBA, gl.UNSIGNED_BYTE, null );
+		
+		var renderbuffer = gl.createRenderbuffer();
+		gl.bindRenderbuffer( gl.RENDERBUFFER, renderbuffer );
+		gl.renderbufferStorage( gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, 512, 512 );
+		
+		gl.framebufferTexture2D( gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, bt, 0 );
+		gl.framebufferRenderbuffer( gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, renderbuffer );
+	}
+	gl.bindFramebuffer( gl.FRAMEBUFFER, this.pickFbo );
 	
 	// Build buffer with block pick candidates
 	var vertices = [];
@@ -351,7 +372,14 @@ Renderer.prototype.pickAt = function( min, max, mx, my )
 	
 	// Read pixel
 	var pixel = new Uint8Array( 4 );
-	gl.readPixels( mx/gl.viewportWidth*512, (1-my/gl.viewportHeight)*512, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel );
+	// Mouse coordinates are relative to the page; make them relative to the
+	// canvas, and round, since readPixels expects whole pixel positions
+	var rect = this.canvas.getBoundingClientRect();
+	var px = Math.floor( ( mx - rect.left ) / gl.viewportWidth * 512 );
+	var py = Math.floor( ( 1 - ( my - rect.top ) / gl.viewportHeight ) * 512 );
+	px = Math.max( 0, Math.min( 511, px ) );
+	py = Math.max( 0, Math.min( 511, py ) );
+	gl.readPixels( px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel );
 	
 	// Reset states
 	gl.bindTexture( gl.TEXTURE_2D, this.texTerrain );
@@ -360,9 +388,6 @@ Renderer.prototype.pickAt = function( min, max, mx, my )
 	
 	// Clean up
 	gl.deleteBuffer( buffer );
-	gl.deleteRenderbuffer( renderbuffer );
-	gl.deleteTexture( bt );
-	gl.deleteFramebuffer( fbo );
 	
 	// Build result
 	if ( pixel[0] != 255 )
@@ -374,6 +399,7 @@ Renderer.prototype.pickAt = function( min, max, mx, my )
 		else if ( pixel[3] == 4 ) normal = new Vector( 0, 1, 0 );
 		else if ( pixel[3] == 5 ) normal = new Vector( -1, 0, 0 );
 		else if ( pixel[3] == 6 ) normal = new Vector( 1, 0, 0 );
+		else return false; // unexpected value: treat as a miss instead of returning no normal
 		
 		return {
 			x: pixel[0],
@@ -499,16 +525,15 @@ Renderer.prototype.onBlockChanged = function( x, y, z )
 	
 	for ( var i = 0; i < chunks.length; i++ )
 	{
-		// Neighbouring chunks are updated as well if the block is on a chunk border
-		// Also, all chunks below the block are updated because of lighting
-		if ( x >= chunks[i].start[0] && x < chunks[i].end[0] && y >= chunks[i].start[1] && y < chunks[i].end[1] && z >= chunks[i].start[2] && z < chunks[i].end[2] )
-			chunks[i].dirty = true;
-		else if ( x >= chunks[i].start[0] && x < chunks[i].end[0] && y >= chunks[i].start[1] && y < chunks[i].end[1] && ( z >= chunks[i].end[2] || z == chunks[i].start[2] - 1 ) )
-			chunks[i].dirty = true;
-		else if ( x >= chunks[i].start[0] && x < chunks[i].end[0] && z >= chunks[i].start[2] && z < chunks[i].end[2] && ( y == chunks[i].end[1] || y == chunks[i].start[1] - 1 ) )
-			chunks[i].dirty = true;
-		else if ( y >= chunks[i].start[1] && y < chunks[i].end[1] && z >= chunks[i].start[2] && z < chunks[i].end[2] && ( x == chunks[i].end[0] || x == chunks[i].start[0] - 1 ) )
-			chunks[i].dirty = true;
+		// A chunk is rebuilt if the block is inside it, on its border, or in
+		// a column above it or next to it, since side faces read the
+		// neighbouring columns' light. The old checks missed diagonal
+		// neighbours and the chunks below them, leaving stale shading.
+		var c = chunks[i];
+		if ( x >= c.start[0] - 1 && x <= c.end[0] &&
+		     y >= c.start[1] - 1 && y <= c.end[1] &&
+		     z >= c.start[2] - 1 )
+			c.dirty = true;
 	}
 }
 
@@ -698,7 +723,7 @@ Renderer.prototype.loadPlayerHeadModel = function()
 	var buffer = this.playerHead = gl.createBuffer();
 	buffer.vertices = vertices.length / 9;
 	gl.bindBuffer( gl.ARRAY_BUFFER, buffer );
-	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.DYNAMIC_DRAW );
+	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.STATIC_DRAW );
 }
 
 // loadPlayerBodyModel()
@@ -765,7 +790,7 @@ Renderer.prototype.loadPlayerBodyModel = function()
 	var buffer = this.playerBody = gl.createBuffer();
 	buffer.vertices = vertices.length / 9;
 	gl.bindBuffer( gl.ARRAY_BUFFER, buffer );
-	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.DYNAMIC_DRAW );
+	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.STATIC_DRAW );
 
 	var vertices = [
 		// Left arm
@@ -823,7 +848,7 @@ Renderer.prototype.loadPlayerBodyModel = function()
 	var buffer = this.playerLeftArm = gl.createBuffer();
 	buffer.vertices = vertices.length / 9;
 	gl.bindBuffer( gl.ARRAY_BUFFER, buffer );
-	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.DYNAMIC_DRAW );
+	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.STATIC_DRAW );
 
 	var vertices = [
 		// Right arm
@@ -881,7 +906,7 @@ Renderer.prototype.loadPlayerBodyModel = function()
 	var buffer = this.playerRightArm = gl.createBuffer();
 	buffer.vertices = vertices.length / 9;
 	gl.bindBuffer( gl.ARRAY_BUFFER, buffer );
-	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.DYNAMIC_DRAW );
+	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.STATIC_DRAW );
 
 	var vertices = [
 		// Left leg
@@ -938,7 +963,7 @@ Renderer.prototype.loadPlayerBodyModel = function()
 	var buffer = this.playerLeftLeg = gl.createBuffer();
 	buffer.vertices = vertices.length / 9;
 	gl.bindBuffer( gl.ARRAY_BUFFER, buffer );
-	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.DYNAMIC_DRAW );
+	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.STATIC_DRAW );
 
 	var vertices = [
 		// Right leg
@@ -995,5 +1020,5 @@ Renderer.prototype.loadPlayerBodyModel = function()
 	var buffer = this.playerRightLeg = gl.createBuffer();
 	buffer.vertices = vertices.length / 9;
 	gl.bindBuffer( gl.ARRAY_BUFFER, buffer );
-	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.DYNAMIC_DRAW );
+	gl.bufferData( gl.ARRAY_BUFFER, new Float32Array( vertices ), gl.STATIC_DRAW );
 }

@@ -26,7 +26,8 @@ Physics.prototype.setWorld = function( world )
 // simulate()
 //
 // Perform one iteration of physics simulation.
-// Should be called about once every second.
+// Safe to call every frame: it runs at most one step per 100 ms.
+// Gravity runs every step; fluids spread every 10th step (once a second).
 
 Physics.prototype.simulate = function()
 {
@@ -37,8 +38,7 @@ Physics.prototype.simulate = function()
 	if ( step == this.lastStep ) return;
 	this.lastStep = step;
 	
-	// Gravity
-	if ( step % 1 == 0 )
+	// Gravity (the old "if ( step % 1 == 0 )" was always true)
 	{
 		for ( var x = 0; x < world.sx; x++ ) {
 			for ( var y = 0; y < world.sy; y++ ) {

@@ -26,6 +26,17 @@ Structure
 + *multiplayer.html* - The front-end for the multiplayer client.
 + *server.js* - The Node.js server code.
 
+Running a server
+---------------------
+
+```bash
+npm install
+npm start     # http://localhost:3000
+npm test
+```
+
+Set `PORT`, `ADMIN_IP` and `ONE_USER_PER_IP` as environment variables if needed. See [FIXES.md](FIXES.md) for the list of bug fixes in this version.
+
 Modules
 ---------------------
 

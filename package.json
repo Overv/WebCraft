@@ -1,0 +1,22 @@
+{
+  "name": "webcraft",
+  "version": "0.2.0",
+  "description": "Minecraft Classic clone in HTML5, WebGL and socket.io",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/server.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "~5.3.0",
+    "socket.io": "~4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "~4.8.4"
+  },
+  "license": "MIT"
+}
